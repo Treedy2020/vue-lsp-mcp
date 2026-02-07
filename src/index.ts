@@ -596,6 +596,55 @@ server.tool(
 );
 
 // ============================================================================
+// Tool: linked_editing_range
+// ============================================================================
+server.tool(
+  "linked_editing_range",
+  "Get linked editing ranges at a specific position in a Vue SFC file",
+  {
+    file: z.string().describe("Path to the .vue file (absolute or relative to active workspace)"),
+    line: z.number().int().positive().describe("Line number (1-based)"),
+    column: z.number().int().positive().describe("Column number (1-based)"),
+  },
+  async ({ file, line, column }) => {
+    try {
+      const { absPath, error } = resolveFilePath(file);
+      if (error || !absPath) {
+        return { content: [{ type: "text", text: error || "Invalid path" }] };
+      }
+
+      const locations = await getRenameLocations(absPath, line, column);
+      if (!locations || locations.length === 0) {
+        return {
+          content: [{ type: "text", text: JSON.stringify({ ranges: [], count: 0 }) }],
+        };
+      }
+
+      const current = path.resolve(absPath);
+      const ranges = locations
+        .filter((loc: any) => path.resolve(loc.file) === current)
+        .map((loc: any) => ({
+          line: loc.line,
+          column: loc.column,
+          endLine: loc.line,
+          endColumn: loc.column + loc.length,
+        }));
+
+      return {
+        content: [{
+          type: "text",
+          text: JSON.stringify({ ranges, count: ranges.length }),
+        }],
+      };
+    } catch (error) {
+      return {
+        content: [{ type: "text", text: JSON.stringify({ error: String(error) }) }],
+      };
+    }
+  }
+);
+
+// ============================================================================
 // Tool: search
 // ============================================================================
 server.tool(
