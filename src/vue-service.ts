@@ -731,7 +731,7 @@ async function getConnection(projectRoot: string): Promise<LspConnection> {
         tsdk: tsSdkPath || "",
       },
       vue: {
-        hybridMode: false,
+        hybridMode: true,
       },
     },
     workspaceFolders: [

@@ -180,7 +180,8 @@ async function ensureFileOpen(conn: TsServerConnection, filePath: string): Promi
     await sendCommand(conn, "open", {
       file: absPath,
       fileContent: content,
-      scriptKindName: "TS",
+      // Let tsserver/vue plugin infer proper handling for .vue instead of forcing TS mode.
+      scriptKindName: "Unknown",
       projectRootPath: conn.projectRoot,
     });
     conn.openedFiles.add(absPath);
