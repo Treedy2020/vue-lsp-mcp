@@ -32,6 +32,7 @@ import {
   clearAllConnections,
   resolveFilePath,
   getInlayHints,
+  getSemanticTokens,
 } from "./vue-service.js";
 
 // Direct TypeScript service as fallback
@@ -346,6 +347,53 @@ server.tool(
     } catch (error) {
       return {
         content: [{ type: "text", text: JSON.stringify({ error: String(error) }) }],
+      };
+    }
+  }
+);
+
+// ============================================================================
+// Tool: semantic_tokens
+// ============================================================================
+server.tool(
+  "semantic_tokens",
+  "Get semantic tokens for a Vue SFC file",
+  {
+    file: z.string().describe("Path to the .vue file (absolute or relative to active workspace)"),
+  },
+  async ({ file }) => {
+    try {
+      const { absPath, error } = resolveFilePath(file);
+      if (error || !absPath) {
+        return { content: [{ type: "text", text: error || "Invalid path" }] };
+      }
+      const result = await getSemanticTokens(absPath);
+      return {
+        content: [{
+          type: "text",
+          text: JSON.stringify(result),
+        }],
+      };
+    } catch (error) {
+      const message = String(error);
+      if (message.includes("Method not found") || message.includes("semanticTokens")) {
+        return {
+          content: [{
+            type: "text",
+            text: JSON.stringify({
+              error: "NOT_IMPLEMENTED",
+              error_code: "NOT_IMPLEMENTED",
+              message: "Vue backend does not expose semantic tokens in this environment.",
+              next_step: "Use hover/definition/references or switch to TypeScript/Python where semantic_tokens is available.",
+              install_commands: [],
+              missing_packages: [],
+              strict_mode: true,
+            }),
+          }],
+        };
+      }
+      return {
+        content: [{ type: "text", text: JSON.stringify({ error: message }) }],
       };
     }
   }

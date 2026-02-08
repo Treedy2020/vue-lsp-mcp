@@ -55,6 +55,7 @@ interface LspConnection {
   tsserverBuffer?: string;
   tsserverSeq?: number;
   tsserverPendingRequests?: Map<number, { volarId: number; resolve: (value: any) => void }>;
+  serverCapabilities?: any;
 }
 
 const connectionCache = new Map<string, LspConnection>();
@@ -702,7 +703,7 @@ async function getConnection(projectRoot: string): Promise<LspConnection> {
   }
 
   // Initialize LSP
-  await sendMessage(conn, "initialize", {
+  const initResult = await sendMessage(conn, "initialize", {
     processId: process.pid,
     rootUri: toUri(projectRoot),
     rootPath: projectRoot,
@@ -742,6 +743,7 @@ async function getConnection(projectRoot: string): Promise<LspConnection> {
     ],
   });
 
+  conn.serverCapabilities = initResult?.capabilities || {};
   sendNotification(conn, "initialized", {});
   conn.initialized = true;
 
@@ -1065,6 +1067,58 @@ export async function getInlayHints(filePath: string): Promise<any[]> {
     console.error("Inlay hints error:", error);
     return [];
   }
+}
+
+/**
+ * Get semantic tokens for a file and decode to absolute positions.
+ */
+export async function getSemanticTokens(filePath: string): Promise<{ tokens: any[]; count: number }> {
+  const projectRoot = findProjectRoot(filePath);
+  const conn = await getConnection(projectRoot);
+  await ensureDocumentOpen(conn, filePath);
+
+  const result = await sendMessage(conn, "textDocument/semanticTokens/full", {
+    textDocument: { uri: toUri(filePath) },
+  });
+
+  if (!result || !Array.isArray(result.data)) {
+    return { tokens: [], count: 0 };
+  }
+
+  const legend = conn.serverCapabilities?.semanticTokensProvider?.legend || {};
+  const tokenTypes: string[] = Array.isArray(legend.tokenTypes)
+    ? legend.tokenTypes
+    : [
+        "namespace", "type", "class", "enum", "interface", "struct", "typeParameter",
+        "parameter", "variable", "property", "enumMember", "event", "function", "method",
+        "macro", "keyword", "modifier", "comment", "string", "number", "regexp", "operator",
+        "decorator",
+      ];
+  const tokenModifiers: string[] = Array.isArray(legend.tokenModifiers) ? legend.tokenModifiers : [];
+
+  let line = 0;
+  let character = 0;
+  const decoded: any[] = [];
+  for (let i = 0; i < result.data.length; i += 5) {
+    const deltaLine = result.data[i];
+    const deltaStart = result.data[i + 1];
+    const length = result.data[i + 2];
+    const tokenType = result.data[i + 3];
+    const modifierBits = result.data[i + 4];
+    line = line + deltaLine;
+    character = deltaLine > 0 ? deltaStart : character + deltaStart;
+    const modifiers = tokenModifiers.filter((_, idx) => (modifierBits & (1 << idx)) !== 0);
+    decoded.push({
+      line: line + 1,
+      column: character + 1,
+      endLine: line + 1,
+      endColumn: character + length + 1,
+      token_type: tokenTypes[tokenType] || String(tokenType),
+      token_modifiers: modifiers,
+    });
+  }
+
+  return { tokens: decoded, count: decoded.length };
 }
 
 /**
