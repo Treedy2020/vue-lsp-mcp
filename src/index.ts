@@ -105,6 +105,36 @@ async function getSignatureHelp(file: string, line: number, column: number) {
   return getTsSignatureHelp(absPath, line, column);
 }
 
+function symbolAtPosition(content: string, line: number, column: number): string {
+  const lines = content.split("\n");
+  if (line < 1 || line > lines.length) return "";
+  const text = lines[line - 1] || "";
+  if (!text.length) return "";
+  const idx = Math.max(0, Math.min(text.length - 1, column - 1));
+  const re = /[A-Za-z_][A-Za-z0-9_]*/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text)) !== null) {
+    if (match.index <= idx && idx < match.index + match[0].length) {
+      return match[0];
+    }
+  }
+  return "";
+}
+
+function packageNameFromPath(filePath: string): string | null {
+  const normalized = filePath.replace(/\\/g, "/");
+  const marker = "/node_modules/";
+  const idx = normalized.lastIndexOf(marker);
+  if (idx < 0) return null;
+  const rest = normalized.slice(idx + marker.length);
+  const parts = rest.split("/");
+  if (!parts.length) return null;
+  if (parts[0].startsWith("@") && parts.length > 1) {
+    return `${parts[0]}/${parts[1]}`;
+  }
+  return parts[0] || null;
+}
+
 // Read version from package.json
 const require = createRequire(import.meta.url);
 const packageJson = require("../package.json");
@@ -394,6 +424,50 @@ server.tool(
       }
       return {
         content: [{ type: "text", text: JSON.stringify({ error: message }) }],
+      };
+    }
+  }
+);
+
+// ============================================================================
+// Tool: moniker
+// ============================================================================
+server.tool(
+  "moniker",
+  "Get moniker-like symbol identity for cross-package tracking in Vue files",
+  {
+    file: z.string().describe("Path to the .vue file (absolute or relative to active workspace)"),
+    line: z.number().int().positive().describe("Line number (1-based)"),
+    column: z.number().int().positive().describe("Column number (1-based)"),
+  },
+  async ({ file, line, column }) => {
+    try {
+      const { absPath, error } = resolveFilePath(file);
+      if (error || !absPath) {
+        return { content: [{ type: "text", text: error || "Invalid path" }] };
+      }
+      const definitions = await getDefinition(absPath, line, column);
+      const sourceFile = definitions.length > 0 ? definitions[0].file : absPath;
+      const content = getFileContent(absPath);
+      const symbol = symbolAtPosition(content, line, column);
+      const packageName = packageNameFromPath(sourceFile);
+      const identifier = packageName
+        ? `npm:${packageName}:${symbol || `${line}:${column}`}`
+        : `workspace:${sourceFile}:${symbol || `${line}:${column}`}`;
+      return {
+        content: [{
+          type: "text",
+          text: JSON.stringify({
+            symbol,
+            identifier,
+            package_name: packageName,
+            source_file: sourceFile,
+          }),
+        }],
+      };
+    } catch (error) {
+      return {
+        content: [{ type: "text", text: JSON.stringify({ error: String(error) }) }],
       };
     }
   }
