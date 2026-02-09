@@ -439,6 +439,20 @@ export function offsetToPosition(content: string, offset: number): { line: numbe
 }
 
 /**
+ * Convert line/column (0-based LSP) to offset.
+ */
+function positionToOffset(content: string, line: number, character: number): number {
+  const lines = content.split("\n");
+  const safeLine = Math.max(0, Math.min(line, lines.length - 1));
+  let offset = 0;
+  for (let i = 0; i < safeLine; i++) {
+    offset += lines[i].length + 1;
+  }
+  const safeChar = Math.max(0, Math.min(character, lines[safeLine].length));
+  return offset + safeChar;
+}
+
+/**
  * Convert file path to URI
  */
 function toUri(filePath: string): string {
@@ -713,7 +727,23 @@ async function getConnection(projectRoot: string): Promise<LspConnection> {
         completion: { completionItem: { snippetSupport: true } },
         signatureHelp: {},
         definition: {},
+        implementation: {},
+        typeDefinition: {},
         references: {},
+        documentHighlight: {},
+        selectionRange: {},
+        foldingRange: {},
+        documentLink: {},
+        callHierarchy: {},
+        codeAction: {
+          dynamicRegistration: false,
+          codeActionLiteralSupport: {
+            codeActionKind: {
+              valueSet: ["quickfix", "refactor", "source", "source.organizeImports"],
+            },
+          },
+        },
+        rename: { prepareSupport: true },
         publishDiagnostics: {},
         synchronization: {
             didOpen: true,
@@ -892,6 +922,70 @@ export async function getDefinition(
 }
 
 /**
+ * Get implementation locations
+ */
+export async function getImplementation(
+  filePath: string,
+  line: number,
+  column: number
+): Promise<Array<{ file: string; line: number; column: number; endLine: number; endColumn: number }>> {
+  const projectRoot = findProjectRoot(filePath);
+  const conn = await getConnection(projectRoot);
+  await ensureDocumentOpen(conn, filePath);
+
+  const result = await sendMessage(conn, "textDocument/implementation", {
+    textDocument: { uri: toUri(filePath) },
+    position: { line: line - 1, character: column - 1 },
+  });
+
+  if (!result) return [];
+  const locations = Array.isArray(result) ? result : [result];
+  return locations.map((loc: any) => {
+    const uri = loc.targetUri || loc.uri;
+    const range = loc.targetRange || loc.range;
+    return {
+      file: fromUri(uri),
+      line: range.start.line + 1,
+      column: range.start.character + 1,
+      endLine: range.end.line + 1,
+      endColumn: range.end.character + 1,
+    };
+  });
+}
+
+/**
+ * Get type definition locations
+ */
+export async function getTypeDefinition(
+  filePath: string,
+  line: number,
+  column: number
+): Promise<Array<{ file: string; line: number; column: number; endLine: number; endColumn: number }>> {
+  const projectRoot = findProjectRoot(filePath);
+  const conn = await getConnection(projectRoot);
+  await ensureDocumentOpen(conn, filePath);
+
+  const result = await sendMessage(conn, "textDocument/typeDefinition", {
+    textDocument: { uri: toUri(filePath) },
+    position: { line: line - 1, character: column - 1 },
+  });
+
+  if (!result) return [];
+  const locations = Array.isArray(result) ? result : [result];
+  return locations.map((loc: any) => {
+    const uri = loc.targetUri || loc.uri;
+    const range = loc.targetRange || loc.range;
+    return {
+      file: fromUri(uri),
+      line: range.start.line + 1,
+      column: range.start.character + 1,
+      endLine: range.end.line + 1,
+      endColumn: range.end.character + 1,
+    };
+  });
+}
+
+/**
  * Get all references to a symbol
  */
 export async function getReferences(
@@ -923,6 +1017,34 @@ export async function getReferences(
     console.error("References error:", error);
     return [];
   }
+}
+
+/**
+ * Get document highlights for a symbol
+ */
+export async function getDocumentHighlights(
+  filePath: string,
+  line: number,
+  column: number
+): Promise<Array<{ file: string; line: number; column: number; endLine: number; endColumn: number; kind: number }>> {
+  const projectRoot = findProjectRoot(filePath);
+  const conn = await getConnection(projectRoot);
+  await ensureDocumentOpen(conn, filePath);
+
+  const result = await sendMessage(conn, "textDocument/documentHighlight", {
+    textDocument: { uri: toUri(filePath) },
+    position: { line: line - 1, character: column - 1 },
+  });
+
+  if (!result || !Array.isArray(result)) return [];
+  return result.map((item: any) => ({
+    file: path.resolve(filePath),
+    line: item.range.start.line + 1,
+    column: item.range.start.character + 1,
+    endLine: item.range.end.line + 1,
+    endColumn: item.range.end.character + 1,
+    kind: item.kind ?? 1,
+  }));
 }
 
 /**
@@ -1038,6 +1160,43 @@ export async function getSignatureHelp(
 }
 
 /**
+ * Check whether rename is valid at this position
+ */
+export async function getPrepareRename(
+  filePath: string,
+  line: number,
+  column: number
+): Promise<{
+  canRename: boolean;
+  placeholder?: string;
+  range?: { line: number; column: number; endLine: number; endColumn: number };
+}> {
+  const projectRoot = findProjectRoot(filePath);
+  const conn = await getConnection(projectRoot);
+  await ensureDocumentOpen(conn, filePath);
+
+  const result = await sendMessage(conn, "textDocument/prepareRename", {
+    textDocument: { uri: toUri(filePath) },
+    position: { line: line - 1, character: column - 1 },
+  });
+
+  if (!result) return { canRename: false };
+
+  const range = "range" in result ? result.range : result;
+  const placeholder = "placeholder" in result ? result.placeholder : undefined;
+  return {
+    canRename: true,
+    placeholder,
+    range: {
+      line: range.start.line + 1,
+      column: range.start.character + 1,
+      endLine: range.end.line + 1,
+      endColumn: range.end.character + 1,
+    },
+  };
+}
+
+/**
  * Get inlay hints for a file
  */
 export async function getInlayHints(filePath: string): Promise<any[]> {
@@ -1119,6 +1278,229 @@ export async function getSemanticTokens(filePath: string): Promise<{ tokens: any
   }
 
   return { tokens: decoded, count: decoded.length };
+}
+
+/**
+ * Get nested smart selection ranges for a position.
+ */
+export async function getSelectionRanges(
+  filePath: string,
+  line: number,
+  column: number
+): Promise<Array<{ line: number; column: number; endLine: number; endColumn: number }>> {
+  const projectRoot = findProjectRoot(filePath);
+  const conn = await getConnection(projectRoot);
+  await ensureDocumentOpen(conn, filePath);
+
+  const result = await sendMessage(conn, "textDocument/selectionRange", {
+    textDocument: { uri: toUri(filePath) },
+    positions: [{ line: line - 1, character: column - 1 }],
+  });
+  if (!Array.isArray(result) || result.length === 0) return [];
+
+  const ranges: Array<{ line: number; column: number; endLine: number; endColumn: number }> = [];
+  let current = result[0];
+  while (current) {
+    const itemRange = current.range;
+    ranges.push({
+      line: itemRange.start.line + 1,
+      column: itemRange.start.character + 1,
+      endLine: itemRange.end.line + 1,
+      endColumn: itemRange.end.character + 1,
+    });
+    current = current.parent;
+  }
+  return ranges;
+}
+
+/**
+ * Get foldable ranges in a file.
+ */
+export async function getFoldingRanges(
+  filePath: string
+): Promise<Array<{ kind?: string; line: number; column: number; endLine: number; endColumn: number }>> {
+  const projectRoot = findProjectRoot(filePath);
+  const conn = await getConnection(projectRoot);
+  await ensureDocumentOpen(conn, filePath);
+
+  const result = await sendMessage(conn, "textDocument/foldingRange", {
+    textDocument: { uri: toUri(filePath) },
+  });
+  if (!Array.isArray(result)) return [];
+  return result.map((item: any) => ({
+    kind: item.kind,
+    line: (item.startLine ?? 0) + 1,
+    column: (item.startCharacter ?? 0) + 1,
+    endLine: (item.endLine ?? 0) + 1,
+    endColumn: (item.endCharacter ?? 0) + 1,
+  }));
+}
+
+/**
+ * Get document links (imports/URLs).
+ */
+export async function getDocumentLinks(
+  filePath: string
+): Promise<Array<{ target?: string; line: number; column: number; endLine: number; endColumn: number }>> {
+  const projectRoot = findProjectRoot(filePath);
+  const conn = await getConnection(projectRoot);
+  await ensureDocumentOpen(conn, filePath);
+
+  const result = await sendMessage(conn, "textDocument/documentLink", {
+    textDocument: { uri: toUri(filePath) },
+  });
+  if (!Array.isArray(result)) return [];
+  return result.map((item: any) => ({
+    target: item.target,
+    line: item.range.start.line + 1,
+    column: item.range.start.character + 1,
+    endLine: item.range.end.line + 1,
+    endColumn: item.range.end.character + 1,
+  }));
+}
+
+/**
+ * Get call hierarchy around a symbol.
+ */
+export async function getCallHierarchy(
+  filePath: string,
+  line: number,
+  column: number,
+  direction: "incoming" | "outgoing" | "both" = "both"
+): Promise<{ items: any[]; count: number; direction: "incoming" | "outgoing" | "both" }> {
+  const projectRoot = findProjectRoot(filePath);
+  const conn = await getConnection(projectRoot);
+  await ensureDocumentOpen(conn, filePath);
+
+  const prepared = await sendMessage(conn, "textDocument/prepareCallHierarchy", {
+    textDocument: { uri: toUri(filePath) },
+    position: { line: line - 1, character: column - 1 },
+  });
+
+  if (!prepared || (Array.isArray(prepared) && prepared.length === 0)) {
+    return { items: [], count: 0, direction };
+  }
+
+  const baseItems = Array.isArray(prepared) ? prepared : [prepared];
+  const includeIncoming = direction === "both" || direction === "incoming";
+  const includeOutgoing = direction === "both" || direction === "outgoing";
+
+  const items = await Promise.all(baseItems.map(async (item: any) => {
+    const normalizeItem = (node: any) => ({
+      name: node.name,
+      kind: node.kind,
+      containerName: node.containerName,
+      file: fromUri(node.uri),
+      line: (node.selectionRange?.start?.line ?? node.range.start.line) + 1,
+      column: (node.selectionRange?.start?.character ?? node.range.start.character) + 1,
+    });
+
+    const incoming = includeIncoming
+      ? await sendMessage(conn, "callHierarchy/incomingCalls", { item }) || []
+      : [];
+    const outgoing = includeOutgoing
+      ? await sendMessage(conn, "callHierarchy/outgoingCalls", { item }) || []
+      : [];
+
+    return {
+      symbol: normalizeItem(item),
+      incoming: incoming.map((call: any) => ({
+        from: normalizeItem(call.from),
+        call_count: Array.isArray(call.fromRanges) ? call.fromRanges.length : 0,
+      })),
+      outgoing: outgoing.map((call: any) => ({
+        to: normalizeItem(call.to),
+        call_count: Array.isArray(call.fromRanges) ? call.fromRanges.length : 0,
+      })),
+    };
+  }));
+
+  return { items, count: items.length, direction };
+}
+
+/**
+ * Get code actions at a position.
+ */
+export async function getCodeActions(
+  filePath: string,
+  line: number,
+  column: number
+): Promise<any[]> {
+  const projectRoot = findProjectRoot(filePath);
+  const conn = await getConnection(projectRoot);
+  await ensureDocumentOpen(conn, filePath);
+  const result = await sendMessage(conn, "textDocument/codeAction", {
+    textDocument: { uri: toUri(filePath) },
+    range: {
+      start: { line: line - 1, character: column - 1 },
+      end: { line: line - 1, character: column - 1 },
+    },
+    context: { diagnostics: [] },
+  });
+  return Array.isArray(result) ? result : [];
+}
+
+/**
+ * Execute command from code action.
+ */
+export async function executeCommand(filePath: string, command: string, args: any[] = []): Promise<any> {
+  const projectRoot = findProjectRoot(filePath);
+  const conn = await getConnection(projectRoot);
+  return sendMessage(conn, "workspace/executeCommand", { command, arguments: args });
+}
+
+/**
+ * Apply WorkspaceEdit to disk and sync open docs.
+ */
+export async function applyWorkspaceEdit(edit: any): Promise<{ filesChanged: number; editsApplied: number }> {
+  const allEdits = new Map<string, any[]>();
+  if (edit?.changes && typeof edit.changes === "object") {
+    for (const [uri, edits] of Object.entries(edit.changes)) {
+      allEdits.set(uri, Array.isArray(edits) ? edits : []);
+    }
+  }
+  if (Array.isArray(edit?.documentChanges)) {
+    for (const change of edit.documentChanges) {
+      if (change?.textDocument?.uri && Array.isArray(change.edits)) {
+        const uri = change.textDocument.uri;
+        const existing = allEdits.get(uri) || [];
+        existing.push(...change.edits);
+        allEdits.set(uri, existing);
+      }
+    }
+  }
+
+  let filesChanged = 0;
+  let editsApplied = 0;
+
+  for (const [uri, edits] of allEdits) {
+    const filePath = fromUri(uri);
+    if (!fs.existsSync(filePath)) continue;
+    const original = getFileContent(filePath);
+    let content = original;
+
+    const sorted = [...edits].sort((a: any, b: any) => {
+      if (a.range.start.line !== b.range.start.line) return b.range.start.line - a.range.start.line;
+      return b.range.start.character - a.range.start.character;
+    });
+
+    for (const textEdit of sorted) {
+      const start = textEdit.range.start;
+      const end = textEdit.range.end;
+      const startOffset = positionToOffset(content, start.line, start.character);
+      const endOffset = positionToOffset(content, end.line, end.character);
+      content = content.slice(0, startOffset) + (textEdit.newText || "") + content.slice(endOffset);
+      editsApplied += 1;
+    }
+
+    if (content !== original) {
+      fs.writeFileSync(filePath, content, "utf-8");
+      await updateDocument(filePath, content);
+      filesChanged += 1;
+    }
+  }
+
+  return { filesChanged, editsApplied };
 }
 
 /**

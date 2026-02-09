@@ -17,9 +17,13 @@ import {
   createVueLanguageService,
   getQuickInfo as getLspQuickInfo,
   getDefinition as getLspDefinition,
+  getImplementation as getLspImplementation,
+  getTypeDefinition as getLspTypeDefinition,
   getReferences as getLspReferences,
+  getDocumentHighlights as getLspDocumentHighlights,
   getCompletions as getLspCompletions,
   getSignatureHelp as getLspSignatureHelp,
+  getPrepareRename as getLspPrepareRename,
   getDiagnostics,
   updateDocument,
   findProjectRoot,
@@ -33,6 +37,13 @@ import {
   resolveFilePath,
   getInlayHints,
   getSemanticTokens,
+  getSelectionRanges as getLspSelectionRanges,
+  getFoldingRanges as getLspFoldingRanges,
+  getDocumentLinks as getLspDocumentLinks,
+  getCallHierarchy as getLspCallHierarchy,
+  getCodeActions as getLspCodeActions,
+  executeCommand as executeLspCommand,
+  applyWorkspaceEdit,
 } from "./vue-service.js";
 
 // Direct TypeScript service as fallback
@@ -72,6 +83,18 @@ async function getDefinition(file: string, line: number, column: number) {
   return getTsDefinition(absPath, line, column);
 }
 
+async function getImplementation(file: string, line: number, column: number) {
+  const { absPath, error } = resolveFilePath(file);
+  if (error || !absPath) throw new Error(error || "Invalid path");
+  return getLspImplementation(absPath, line, column);
+}
+
+async function getTypeDefinition(file: string, line: number, column: number) {
+  const { absPath, error } = resolveFilePath(file);
+  if (error || !absPath) throw new Error(error || "Invalid path");
+  return getLspTypeDefinition(absPath, line, column);
+}
+
 async function getReferences(file: string, line: number, column: number) {
   const { absPath, error } = resolveFilePath(file);
   if (error || !absPath) throw new Error(error || "Invalid path");
@@ -81,6 +104,12 @@ async function getReferences(file: string, line: number, column: number) {
     return lspResult;
   }
   return getTsReferences(absPath, line, column);
+}
+
+async function getDocumentHighlights(file: string, line: number, column: number) {
+  const { absPath, error } = resolveFilePath(file);
+  if (error || !absPath) throw new Error(error || "Invalid path");
+  return getLspDocumentHighlights(absPath, line, column);
 }
 
 async function getCompletions(file: string, line: number, column: number, limit: number = 20) {
@@ -257,6 +286,106 @@ server.tool(
 );
 
 // ============================================================================
+// Tool: implementation
+// ============================================================================
+server.tool(
+  "implementation",
+  "Go to implementation of a symbol at a specific position in a Vue SFC file",
+  {
+    file: z.string().describe("Path to the .vue file (absolute or relative to active workspace)"),
+    line: z.number().int().positive().describe("Line number (1-based)"),
+    column: z.number().int().positive().describe("Column number (1-based)"),
+  },
+  async ({ file, line, column }) => {
+    try {
+      const implementations = await getImplementation(file, line, column);
+      if (!implementations || implementations.length === 0) {
+        return {
+          content: [{ type: "text", text: JSON.stringify({ error: "No implementation found" }) }],
+        };
+      }
+      return {
+        content: [{
+          type: "text",
+          text: JSON.stringify(implementations.length === 1 ? implementations[0] : implementations),
+        }],
+      };
+    } catch (error) {
+      const message = String(error);
+      if (message.includes("Method not found") || message.includes("implementation")) {
+        return {
+          content: [{
+            type: "text",
+            text: JSON.stringify({
+              error: "NOT_IMPLEMENTED",
+              error_code: "NOT_IMPLEMENTED",
+              message: "Vue backend does not expose implementation in this environment.",
+              next_step: "Use definition/references or switch to TypeScript backend for this feature.",
+              install_commands: [],
+              missing_packages: [],
+              strict_mode: true,
+            }),
+          }],
+        };
+      }
+      return {
+        content: [{ type: "text", text: JSON.stringify({ error: message }) }],
+      };
+    }
+  }
+);
+
+// ============================================================================
+// Tool: type_definition
+// ============================================================================
+server.tool(
+  "type_definition",
+  "Go to type definition of a symbol at a specific position in a Vue SFC file",
+  {
+    file: z.string().describe("Path to the .vue file (absolute or relative to active workspace)"),
+    line: z.number().int().positive().describe("Line number (1-based)"),
+    column: z.number().int().positive().describe("Column number (1-based)"),
+  },
+  async ({ file, line, column }) => {
+    try {
+      const typeDefinitions = await getTypeDefinition(file, line, column);
+      if (!typeDefinitions || typeDefinitions.length === 0) {
+        return {
+          content: [{ type: "text", text: JSON.stringify({ error: "No type definition found" }) }],
+        };
+      }
+      return {
+        content: [{
+          type: "text",
+          text: JSON.stringify(typeDefinitions.length === 1 ? typeDefinitions[0] : typeDefinitions),
+        }],
+      };
+    } catch (error) {
+      const message = String(error);
+      if (message.includes("Method not found") || message.includes("typeDefinition")) {
+        return {
+          content: [{
+            type: "text",
+            text: JSON.stringify({
+              error: "NOT_IMPLEMENTED",
+              error_code: "NOT_IMPLEMENTED",
+              message: "Vue backend does not expose type_definition in this environment.",
+              next_step: "Use hover/definition or switch to TypeScript backend for this feature.",
+              install_commands: [],
+              missing_packages: [],
+              strict_mode: true,
+            }),
+          }],
+        };
+      }
+      return {
+        content: [{ type: "text", text: JSON.stringify({ error: message }) }],
+      };
+    }
+  }
+);
+
+// ============================================================================
 // Tool: references
 // ============================================================================
 server.tool(
@@ -279,6 +408,104 @@ server.tool(
     } catch (error) {
       return {
         content: [{ type: "text", text: JSON.stringify({ error: String(error) }) }],
+      };
+    }
+  }
+);
+
+// ============================================================================
+// Tool: call_hierarchy
+// ============================================================================
+server.tool(
+  "call_hierarchy",
+  "Get incoming/outgoing call hierarchy for symbol at a specific position in a Vue SFC file",
+  {
+    file: z.string().describe("Path to the .vue file (absolute or relative to active workspace)"),
+    line: z.number().int().positive().describe("Line number (1-based)"),
+    column: z.number().int().positive().describe("Column number (1-based)"),
+    direction: z.enum(["incoming", "outgoing", "both"]).default("both").optional()
+      .describe("Call hierarchy direction to include"),
+  },
+  async ({ file, line, column, direction }) => {
+    try {
+      const { absPath, error } = resolveFilePath(file);
+      if (error || !absPath) {
+        return { content: [{ type: "text", text: error || "Invalid path" }] };
+      }
+      const result = await getLspCallHierarchy(absPath, line, column, direction || "both");
+      if (!result.count) {
+        return {
+          content: [{ type: "text", text: JSON.stringify({ error: "No call hierarchy found", ...result }) }],
+        };
+      }
+      return {
+        content: [{ type: "text", text: JSON.stringify(result) }],
+      };
+    } catch (error) {
+      const message = String(error);
+      if (message.includes("Method not found") || message.includes("callHierarchy")) {
+        return {
+          content: [{
+            type: "text",
+            text: JSON.stringify({
+              error: "NOT_IMPLEMENTED",
+              error_code: "NOT_IMPLEMENTED",
+              message: "Vue backend does not expose call_hierarchy in this environment.",
+              next_step: "Use references/definition or switch to TypeScript backend for call_hierarchy.",
+              install_commands: [],
+              missing_packages: [],
+              strict_mode: true,
+            }),
+          }],
+        };
+      }
+      return {
+        content: [{ type: "text", text: JSON.stringify({ error: message }) }],
+      };
+    }
+  }
+);
+
+// ============================================================================
+// Tool: document_highlight
+// ============================================================================
+server.tool(
+  "document_highlight",
+  "Find symbol highlights in current Vue document at a specific position",
+  {
+    file: z.string().describe("Path to the .vue file (absolute or relative to active workspace)"),
+    line: z.number().int().positive().describe("Line number (1-based)"),
+    column: z.number().int().positive().describe("Column number (1-based)"),
+  },
+  async ({ file, line, column }) => {
+    try {
+      const highlights = await getDocumentHighlights(file, line, column);
+      return {
+        content: [{
+          type: "text",
+          text: JSON.stringify({ highlights, count: highlights.length }),
+        }],
+      };
+    } catch (error) {
+      const message = String(error);
+      if (message.includes("Method not found") || message.includes("documentHighlight")) {
+        return {
+          content: [{
+            type: "text",
+            text: JSON.stringify({
+              error: "NOT_IMPLEMENTED",
+              error_code: "NOT_IMPLEMENTED",
+              message: "Vue backend does not expose document_highlight in this environment.",
+              next_step: "Use references as fallback for symbol occurrences.",
+              install_commands: [],
+              missing_packages: [],
+              strict_mode: true,
+            }),
+          }],
+        };
+      }
+      return {
+        content: [{ type: "text", text: JSON.stringify({ error: message }) }],
       };
     }
   }
@@ -659,6 +886,180 @@ server.tool(
 );
 
 // ============================================================================
+// Tool: code_action
+// ============================================================================
+server.tool(
+  "code_action",
+  "Get available code actions (quick fixes/refactors) at a specific position in a Vue SFC file",
+  {
+    file: z.string().describe("Path to the .vue file (absolute or relative to active workspace)"),
+    line: z.number().int().positive().describe("Line number (1-based)"),
+    column: z.number().int().positive().describe("Column number (1-based)"),
+  },
+  async ({ file, line, column }) => {
+    try {
+      const { absPath, error } = resolveFilePath(file);
+      if (error || !absPath) {
+        return { content: [{ type: "text", text: error || "Invalid path" }] };
+      }
+      const actions = await getLspCodeActions(absPath, line, column);
+      const formatted = actions.map((action: any) => ({
+        title: action.title,
+        kind: action.kind || "quickfix",
+        hasEdit: Boolean(action.edit),
+        hasCommand: Boolean(action.command),
+        data: action.data,
+      }));
+      return {
+        content: [{ type: "text", text: JSON.stringify({ actions: formatted, count: formatted.length }) }],
+      };
+    } catch (error) {
+      const message = String(error);
+      if (message.includes("Method not found") || message.includes("codeAction")) {
+        return {
+          content: [{
+            type: "text",
+            text: JSON.stringify({
+              error: "NOT_IMPLEMENTED",
+              error_code: "NOT_IMPLEMENTED",
+              message: "Vue backend does not expose code_action in this environment.",
+              next_step: "Use diagnostics + manual edits as fallback.",
+              install_commands: [],
+              missing_packages: [],
+              strict_mode: true,
+            }),
+          }],
+        };
+      }
+      return {
+        content: [{ type: "text", text: JSON.stringify({ error: message }) }],
+      };
+    }
+  }
+);
+
+// ============================================================================
+// Tool: run_code_action
+// ============================================================================
+server.tool(
+  "run_code_action",
+  "Run a specific code action at a position in a Vue SFC file",
+  {
+    file: z.string().describe("Path to the .vue file (absolute or relative to active workspace)"),
+    line: z.number().int().positive().describe("Line number (1-based)"),
+    column: z.number().int().positive().describe("Column number (1-based)"),
+    title: z.string().describe("Code action title (exact match from code_action output)"),
+  },
+  async ({ file, line, column, title }) => {
+    try {
+      const { absPath, error } = resolveFilePath(file);
+      if (error || !absPath) {
+        return { content: [{ type: "text", text: error || "Invalid path" }] };
+      }
+      const actions = await getLspCodeActions(absPath, line, column);
+      const action = actions.find((a: any) => a.title === title);
+      if (!action) {
+        return {
+          content: [{ type: "text", text: JSON.stringify({ error: `Action '${title}' not found` }) }],
+        };
+      }
+
+      let editResult: { filesChanged: number; editsApplied: number } | null = null;
+      if (action.edit) {
+        editResult = await applyWorkspaceEdit(action.edit);
+      }
+
+      if (action.command) {
+        const commandName = typeof action.command === "string" ? action.command : action.command.command;
+        const args = typeof action.command === "string" ? [] : (action.command.arguments || []);
+        await executeLspCommand(absPath, commandName, args);
+      }
+
+      return {
+        content: [{
+          type: "text",
+          text: JSON.stringify({
+            success: true,
+            title: action.title,
+            kind: action.kind || "quickfix",
+            appliedEdit: Boolean(action.edit),
+            executedCommand: Boolean(action.command),
+            editResult,
+          }),
+        }],
+      };
+    } catch (error) {
+      const message = String(error);
+      if (message.includes("Method not found") || message.includes("codeAction") || message.includes("executeCommand")) {
+        return {
+          content: [{
+            type: "text",
+            text: JSON.stringify({
+              error: "NOT_IMPLEMENTED",
+              error_code: "NOT_IMPLEMENTED",
+              message: "Vue backend cannot run code actions in this environment.",
+              next_step: "Use code_action for hints and apply edits manually.",
+              install_commands: [],
+              missing_packages: [],
+              strict_mode: true,
+            }),
+          }],
+        };
+      }
+      return {
+        content: [{ type: "text", text: JSON.stringify({ error: message }) }],
+      };
+    }
+  }
+);
+
+// ============================================================================
+// Tool: prepare_rename
+// ============================================================================
+server.tool(
+  "prepare_rename",
+  "Check whether a symbol can be safely renamed at a specific position in a Vue SFC file",
+  {
+    file: z.string().describe("Path to the .vue file (absolute or relative to active workspace)"),
+    line: z.number().int().positive().describe("Line number (1-based)"),
+    column: z.number().int().positive().describe("Column number (1-based)"),
+  },
+  async ({ file, line, column }) => {
+    try {
+      const { absPath, error } = resolveFilePath(file);
+      if (error || !absPath) {
+        return { content: [{ type: "text", text: error || "Invalid path" }] };
+      }
+      const result = await getLspPrepareRename(absPath, line, column);
+      return {
+        content: [{ type: "text", text: JSON.stringify(result) }],
+      };
+    } catch (error) {
+      const message = String(error);
+      if (message.includes("Method not found") || message.includes("prepareRename")) {
+        return {
+          content: [{
+            type: "text",
+            text: JSON.stringify({
+              error: "NOT_IMPLEMENTED",
+              error_code: "NOT_IMPLEMENTED",
+              message: "Vue backend does not expose prepare_rename in this environment.",
+              next_step: "Use rename preview and verify affected ranges manually.",
+              install_commands: [],
+              missing_packages: [],
+              strict_mode: true,
+            }),
+          }],
+        };
+      }
+      return {
+        content: [{ type: "text", text: JSON.stringify({ error: message }) }],
+      };
+    }
+  }
+);
+
+// ============================================================================
 // Tool: rename
 // ============================================================================
 server.tool(
@@ -761,6 +1162,145 @@ server.tool(
     } catch (error) {
       return {
         content: [{ type: "text", text: JSON.stringify({ error: String(error) }) }],
+      };
+    }
+  }
+);
+
+// ============================================================================
+// Tool: selection_range
+// ============================================================================
+server.tool(
+  "selection_range",
+  "Get nested smart selection ranges at a specific position in a Vue SFC file",
+  {
+    file: z.string().describe("Path to the .vue file (absolute or relative to active workspace)"),
+    line: z.number().int().positive().describe("Line number (1-based)"),
+    column: z.number().int().positive().describe("Column number (1-based)"),
+  },
+  async ({ file, line, column }) => {
+    try {
+      const { absPath, error } = resolveFilePath(file);
+      if (error || !absPath) {
+        return { content: [{ type: "text", text: error || "Invalid path" }] };
+      }
+      const ranges = await getLspSelectionRanges(absPath, line, column);
+      if (!ranges.length) {
+        return {
+          content: [{ type: "text", text: JSON.stringify({ error: "No selection range found" }) }],
+        };
+      }
+      return {
+        content: [{ type: "text", text: JSON.stringify({ ranges, count: ranges.length }) }],
+      };
+    } catch (error) {
+      const message = String(error);
+      if (message.includes("Method not found") || message.includes("selectionRange")) {
+        return {
+          content: [{
+            type: "text",
+            text: JSON.stringify({
+              error: "NOT_IMPLEMENTED",
+              error_code: "NOT_IMPLEMENTED",
+              message: "Vue backend does not expose selection_range in this environment.",
+              next_step: "Use read_file_with_hints/symbols and explicit ranges as fallback.",
+              install_commands: [],
+              missing_packages: [],
+              strict_mode: true,
+            }),
+          }],
+        };
+      }
+      return {
+        content: [{ type: "text", text: JSON.stringify({ error: message }) }],
+      };
+    }
+  }
+);
+
+// ============================================================================
+// Tool: folding_range
+// ============================================================================
+server.tool(
+  "folding_range",
+  "Get foldable ranges in a Vue SFC file",
+  {
+    file: z.string().describe("Path to the .vue file (absolute or relative to active workspace)"),
+  },
+  async ({ file }) => {
+    try {
+      const { absPath, error } = resolveFilePath(file);
+      if (error || !absPath) {
+        return { content: [{ type: "text", text: error || "Invalid path" }] };
+      }
+      const ranges = await getLspFoldingRanges(absPath);
+      return {
+        content: [{ type: "text", text: JSON.stringify({ ranges, count: ranges.length }) }],
+      };
+    } catch (error) {
+      const message = String(error);
+      if (message.includes("Method not found") || message.includes("foldingRange")) {
+        return {
+          content: [{
+            type: "text",
+            text: JSON.stringify({
+              error: "NOT_IMPLEMENTED",
+              error_code: "NOT_IMPLEMENTED",
+              message: "Vue backend does not expose folding_range in this environment.",
+              next_step: "Use symbols-based sections for manual folding.",
+              install_commands: [],
+              missing_packages: [],
+              strict_mode: true,
+            }),
+          }],
+        };
+      }
+      return {
+        content: [{ type: "text", text: JSON.stringify({ error: message }) }],
+      };
+    }
+  }
+);
+
+// ============================================================================
+// Tool: document_link
+// ============================================================================
+server.tool(
+  "document_link",
+  "Extract links (imports/URLs) from a Vue SFC file",
+  {
+    file: z.string().describe("Path to the .vue file (absolute or relative to active workspace)"),
+  },
+  async ({ file }) => {
+    try {
+      const { absPath, error } = resolveFilePath(file);
+      if (error || !absPath) {
+        return { content: [{ type: "text", text: error || "Invalid path" }] };
+      }
+      const links = await getLspDocumentLinks(absPath);
+      return {
+        content: [{ type: "text", text: JSON.stringify({ links, count: links.length }) }],
+      };
+    } catch (error) {
+      const message = String(error);
+      if (message.includes("Method not found") || message.includes("documentLink")) {
+        return {
+          content: [{
+            type: "text",
+            text: JSON.stringify({
+              error: "NOT_IMPLEMENTED",
+              error_code: "NOT_IMPLEMENTED",
+              message: "Vue backend does not expose document_link in this environment.",
+              next_step: "Use search over import/url patterns as fallback.",
+              install_commands: [],
+              missing_packages: [],
+              strict_mode: true,
+            }),
+          }],
+        };
+      }
+      return {
+        content: [{ type: "text", text: JSON.stringify({ error: message }) }],
       };
     }
   }
